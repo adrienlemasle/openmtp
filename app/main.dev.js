@@ -345,8 +345,20 @@ if (!isDeviceBootable) {
       log.error(e, `main.dev -> whenReady`);
     });
 
-  app.on('before-quit', async () => {
-    fileExplorerController
+  app.on('before-quit', (event) => {
+    if (app.quitting) {
+      // the MTP native teardown already ran, let the quit through
+      return;
+    }
+
+    // dispose is async: quitting before it completes lands a koffi callback in
+    // a dying environment, which aborts the process
+    event.preventDefault();
+    app.quitting = true;
+
+    usbDetect.stopMonitoring();
+
+    const dispose = fileExplorerController
       .dispose({
         deviceType: DEVICE_TYPE.mtp,
       })
@@ -354,9 +366,14 @@ if (!isDeviceBootable) {
         log.error(e, `main.dev -> before-quit`);
       });
 
-    usbDetect.stopMonitoring();
+    // a stuck device must not keep the app from quitting forever
+    Promise.race([dispose, new Promise((resolve) => setTimeout(resolve, 3000))])
+      .then(() => app.quit())
+      .catch((e) => {
+        log.error(e, `main.dev -> before-quit`);
 
-    app.quitting = true;
+        return null;
+      });
   });
 
   nativeTheme.on('updated', () => {
