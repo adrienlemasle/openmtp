@@ -1839,6 +1839,12 @@ class FileExplorer extends Component {
       isChecked = event.target.checked;
     }
 
+    if (isChecked && selected.length > 0) {
+      const [anchorPath] = selected;
+
+      this._selectionAnchorPath = anchorPath;
+    }
+
     actionCreateSelectAllClick({ selected }, isChecked, deviceType);
   };
 
@@ -1854,8 +1860,35 @@ class FileExplorer extends Component {
     }
 
     const { directoryLists, actionCreateTableClick } = this.props;
+    const { nodes, order, orderBy } = directoryLists[deviceType];
     const { selected } = directoryLists[deviceType].queue;
     const selectedIndex = selected.indexOf(path);
+
+    // macOS-style range selection: select everything between the anchor and the clicked item
+    if (event && event.type === 'click' && event.shiftKey) {
+      const sorted = this.tableSort({ nodes, order, orderBy });
+      const anchorIndex = sorted.findIndex(
+        (item) => item.path === this._selectionAnchorPath
+      );
+      const clickedIndex = sorted.findIndex((item) => item.path === path);
+
+      if (anchorIndex !== -1 && clickedIndex !== -1) {
+        const start = Math.min(anchorIndex, clickedIndex);
+        const end = Math.max(anchorIndex, clickedIndex);
+
+        actionCreateTableClick(
+          { selected: sorted.slice(start, end + 1).map((item) => item.path) },
+          deviceType
+        );
+      } else {
+        this._selectionAnchorPath = path;
+        actionCreateTableClick({ selected: [path] }, deviceType);
+      }
+
+      return null;
+    }
+
+    this._selectionAnchorPath = path;
     let _dontAppend = dontAppend;
     let newSelected = [];
 
@@ -1879,6 +1912,18 @@ class FileExplorer extends Component {
     }
 
     actionCreateTableClick({ selected: newSelected }, deviceType);
+  };
+
+  _handleRubberBandSelect = (selected, deviceType) => {
+    const { actionCreateTableClick } = this.props;
+
+    if (selected.length > 0) {
+      const [anchorPath] = selected;
+
+      this._selectionAnchorPath = anchorPath;
+    }
+
+    actionCreateTableClick({ selected }, deviceType);
   };
 
   _handleTableDoubleClick = (item, deviceType) => {
@@ -2179,6 +2224,7 @@ class FileExplorer extends Component {
           onContextMenuClick={this._handleContextMenuClick}
           onTableDoubleClick={this._handleTableDoubleClick}
           onTableClick={this._handleTableClick}
+          onRubberBandSelect={this._handleRubberBandSelect}
           onIsDraggable={this._handleIsDraggable}
           onExternalFileDragLeave={this._handleExternalFileDragLeave}
           onFocussedFileExplorerDeviceType={

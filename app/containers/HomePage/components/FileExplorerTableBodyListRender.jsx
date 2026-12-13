@@ -69,6 +69,7 @@ class FileExplorerTableBodyListRender extends PureComponent {
       <TableRow
         draggable
         hover
+        data-path={item.path}
         role="checkbox"
         aria-checked={isSelected}
         tabIndex={-1}

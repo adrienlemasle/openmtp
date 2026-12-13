@@ -26,6 +26,13 @@ class FileExplorerBodyRender extends PureComponent {
       FILE_EXPLORER_DEFAULT_FOCUSSED_DEVICE_TYPE;
     this.fileExplorerBodyWrapperId = `${FILE_EXPLORER_BODY_WRAPPER_ID}-${deviceType}`;
     this.acceleratorIgnoreList = ['multipleSelectClick'];
+
+    this.rubberBand = null;
+    this._autoScrollFrame = null;
+    this._autoScrollDirection = 0;
+    this.state = {
+      rubberBandRect: null,
+    };
   }
 
   componentDidMount() {
@@ -39,6 +46,12 @@ class FileExplorerBodyRender extends PureComponent {
 
   componentWillUnmount() {
     hotkeys.unbind(this.fileExplorerKeymapString);
+
+    document.removeEventListener('mousemove', this._handleRubberBandMouseMove);
+    document.removeEventListener('mouseup', this._handleRubberBandMouseUp);
+    document.removeEventListener('dragstart', this._handleRubberBandDragCancel);
+
+    this._stopRubberBandAutoScroll();
   }
 
   focusItem = () => {
@@ -269,6 +282,182 @@ class FileExplorerBodyRender extends PureComponent {
     return false;
   };
 
+  /* macOS-style rubber-band selection, started on empty space */
+  _handleMouseDown = (event) => {
+    if (event.button !== 0) {
+      return;
+    }
+
+    // only empty space can start a rubber band: not items, header cells or interactive elements
+    if (event.target.closest('[data-path], th, button, a, input')) {
+      return;
+    }
+
+    if (!this.fileExplorerBodyWrapper) {
+      return;
+    }
+
+    const { scrollLeft, scrollTop } = this.fileExplorerBodyWrapper;
+    const wrapperRect = this.fileExplorerBodyWrapper.getBoundingClientRect();
+
+    // item rects are captured once in wrapper content coordinates, they survive scrolling
+    this.rubberBand = {
+      startX: event.clientX - wrapperRect.left + scrollLeft,
+      startY: event.clientY - wrapperRect.top + scrollTop,
+      lastClientX: event.clientX,
+      lastClientY: event.clientY,
+      rect: null,
+      lastSelectedKey: null,
+      items: Array.from(
+        this.fileExplorerBodyWrapper.querySelectorAll('[data-path]')
+      ).map((element) => {
+        const itemRect = element.getBoundingClientRect();
+
+        return {
+          path: element.getAttribute('data-path'),
+          rect: {
+            left: itemRect.left - wrapperRect.left + scrollLeft,
+            right: itemRect.right - wrapperRect.left + scrollLeft,
+            top: itemRect.top - wrapperRect.top + scrollTop,
+            bottom: itemRect.bottom - wrapperRect.top + scrollTop,
+          },
+        };
+      }),
+    };
+
+    document.addEventListener('mousemove', this._handleRubberBandMouseMove);
+    document.addEventListener('mouseup', this._handleRubberBandMouseUp);
+    // a native drag (moving the current selection) takes over, the rubber band loses
+    document.addEventListener('dragstart', this._handleRubberBandDragCancel);
+  };
+
+  _handleRubberBandMouseMove = (event) => {
+    if (!this.rubberBand) {
+      return;
+    }
+
+    const { clientX, clientY } = event;
+
+    this.rubberBand.lastClientX = clientX;
+    this.rubberBand.lastClientY = clientY;
+
+    this._updateRubberBand();
+    this._updateRubberBandAutoScroll(clientY);
+  };
+
+  // recompute the drag rect, the overlay and the selection, all in wrapper content coordinates
+  _updateRubberBand = () => {
+    const { onRubberBandSelect, deviceType } = this.props;
+    const wrapper = this.fileExplorerBodyWrapper;
+    const wrapperRect = wrapper.getBoundingClientRect();
+    const { startX, startY, lastClientX, lastClientY, items } = this.rubberBand;
+
+    const currentX = lastClientX - wrapperRect.left + wrapper.scrollLeft;
+    const currentY = lastClientY - wrapperRect.top + wrapper.scrollTop;
+    const rect = {
+      left: Math.min(startX, currentX),
+      top: Math.min(startY, currentY),
+      right: Math.max(startX, currentX),
+      bottom: Math.max(startY, currentY),
+    };
+
+    this.rubberBand.rect = rect;
+    this.setState({ rubberBandRect: rect });
+
+    const selected = items
+      .filter(
+        (item) =>
+          item.rect.left < rect.right &&
+          item.rect.right > rect.left &&
+          item.rect.top < rect.bottom &&
+          item.rect.bottom > rect.top
+      )
+      .map((item) => item.path);
+    const selectedKey = JSON.stringify(selected);
+
+    // dispatch only when the selection actually changes
+    if (selectedKey !== this.rubberBand.lastSelectedKey) {
+      this.rubberBand.lastSelectedKey = selectedKey;
+
+      onRubberBandSelect(selected, deviceType);
+    }
+  };
+
+  // scroll the body continuously while the pointer rests on the top/bottom edge
+  _updateRubberBandAutoScroll = (clientY) => {
+    const wrapperRect = this.fileExplorerBodyWrapper.getBoundingClientRect();
+    const edgeSize = 24;
+
+    if (clientY - wrapperRect.top < edgeSize) {
+      this._autoScrollDirection = -1;
+    } else if (wrapperRect.bottom - clientY < edgeSize) {
+      this._autoScrollDirection = 1;
+    } else {
+      this._autoScrollDirection = 0;
+    }
+
+    if (this._autoScrollDirection === 0) {
+      this._stopRubberBandAutoScroll();
+
+      return;
+    }
+
+    if (this._autoScrollFrame) {
+      return;
+    }
+
+    const step = () => {
+      this.fileExplorerBodyWrapper.scrollTop += this._autoScrollDirection * 12;
+
+      this._updateRubberBand();
+
+      this._autoScrollFrame = requestAnimationFrame(step);
+    };
+
+    this._autoScrollFrame = requestAnimationFrame(step);
+  };
+
+  _stopRubberBandAutoScroll = () => {
+    if (this._autoScrollFrame) {
+      cancelAnimationFrame(this._autoScrollFrame);
+      this._autoScrollFrame = null;
+    }
+  };
+
+  _handleRubberBandMouseUp = () => {
+    const { directoryLists, deviceType, onRubberBandSelect } = this.props;
+    const wasDragging = this.rubberBand && this.rubberBand.rect;
+    const hadSelection = directoryLists[deviceType].queue.selected.length > 0;
+
+    this._clearRubberBand();
+
+    // a click on empty space without dragging clears the selection, like macOS
+    if (!wasDragging && hadSelection) {
+      onRubberBandSelect([], deviceType);
+    }
+  };
+
+  _handleRubberBandDragCancel = () => {
+    this._clearRubberBand();
+  };
+
+  _clearRubberBand = () => {
+    document.removeEventListener('mousemove', this._handleRubberBandMouseMove);
+    document.removeEventListener('mouseup', this._handleRubberBandMouseUp);
+    document.removeEventListener('dragstart', this._handleRubberBandDragCancel);
+
+    this._stopRubberBandAutoScroll();
+    this.rubberBand = null;
+    this.setState({ rubberBandRect: null });
+  };
+
+  _rubberBandOverlayStyle = (rect) => ({
+    left: rect.left,
+    top: rect.top,
+    width: rect.right - rect.left,
+    height: rect.bottom - rect.top,
+  });
+
   render() {
     const {
       classes: styles,
@@ -284,6 +473,7 @@ class FileExplorerBodyRender extends PureComponent {
       ...parentProps
     } = this.props;
     const { directoryLists } = this.props;
+    const { rubberBandRect } = this.state;
 
     const _eventTarget = 'tableWrapperTarget';
 
@@ -307,6 +497,7 @@ class FileExplorerBodyRender extends PureComponent {
             [`onHoverDropZone`]: onHoverDropZoneActivate(deviceType),
             [`statusBarActive`]: isStatusBarEnabled,
           })}
+          onMouseDown={this._handleMouseDown}
           onContextMenu={(event) =>
             onContextMenuClick(event, {}, { ...this.tableData() }, _eventTarget)
           }
@@ -323,6 +514,12 @@ class FileExplorerBodyRender extends PureComponent {
             mtpDevice={mtpDevice}
             {...parentProps}
           />
+          {rubberBandRect && (
+            <div
+              className={styles.rubberBand}
+              style={this._rubberBandOverlayStyle(rubberBandRect)}
+            />
+          )}
         </div>
         <FileExplorerTableFooterRender
           deviceType={deviceType}
