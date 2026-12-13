@@ -30,9 +30,7 @@ class FileExplorerBodyRender extends PureComponent {
     this.rubberBand = null;
     this._autoScrollFrame = null;
     this._autoScrollDirection = 0;
-    this.state = {
-      rubberBandRect: null,
-    };
+    this._rubberBandEl = null;
   }
 
   componentDidMount() {
@@ -49,7 +47,6 @@ class FileExplorerBodyRender extends PureComponent {
 
     document.removeEventListener('mousemove', this._handleRubberBandMouseMove);
     document.removeEventListener('mouseup', this._handleRubberBandMouseUp);
-    document.removeEventListener('dragstart', this._handleRubberBandDragCancel);
 
     this._stopRubberBandAutoScroll();
   }
@@ -327,8 +324,6 @@ class FileExplorerBodyRender extends PureComponent {
 
     document.addEventListener('mousemove', this._handleRubberBandMouseMove);
     document.addEventListener('mouseup', this._handleRubberBandMouseUp);
-    // a native drag (moving the current selection) takes over, the rubber band loses
-    document.addEventListener('dragstart', this._handleRubberBandDragCancel);
   };
 
   _handleRubberBandMouseMove = (event) => {
@@ -362,7 +357,18 @@ class FileExplorerBodyRender extends PureComponent {
     };
 
     this.rubberBand.rect = rect;
-    this.setState({ rubberBandRect: rect });
+
+    // style the overlay directly: setState here would re-render and re-sort the
+    // whole table on every mouse move
+    const overlay = this._rubberBandEl;
+
+    if (overlay) {
+      overlay.style.display = '';
+      overlay.style.left = `${rect.left}px`;
+      overlay.style.top = `${rect.top}px`;
+      overlay.style.width = `${rect.right - rect.left}px`;
+      overlay.style.height = `${rect.bottom - rect.top}px`;
+    }
 
     const selected = items
       .filter(
@@ -437,26 +443,27 @@ class FileExplorerBodyRender extends PureComponent {
     }
   };
 
-  _handleRubberBandDragCancel = () => {
-    this._clearRubberBand();
-  };
-
   _clearRubberBand = () => {
     document.removeEventListener('mousemove', this._handleRubberBandMouseMove);
     document.removeEventListener('mouseup', this._handleRubberBandMouseUp);
-    document.removeEventListener('dragstart', this._handleRubberBandDragCancel);
 
     this._stopRubberBandAutoScroll();
     this.rubberBand = null;
-    this.setState({ rubberBandRect: null });
+
+    if (this._rubberBandEl) {
+      this._rubberBandEl.style.display = 'none';
+    }
   };
 
-  _rubberBandOverlayStyle = (rect) => ({
-    left: rect.left,
-    top: rect.top,
-    width: rect.right - rect.left,
-    height: rect.bottom - rect.top,
-  });
+  // stable ref identity: an inline callback re-runs on every render and would
+  // re-hide the overlay mid-drag
+  _rubberBandRef = (node) => {
+    this._rubberBandEl = node;
+
+    if (this._rubberBandEl) {
+      this._rubberBandEl.style.display = 'none';
+    }
+  };
 
   render() {
     const {
@@ -473,7 +480,6 @@ class FileExplorerBodyRender extends PureComponent {
       ...parentProps
     } = this.props;
     const { directoryLists } = this.props;
-    const { rubberBandRect } = this.state;
 
     const _eventTarget = 'tableWrapperTarget';
 
@@ -514,12 +520,7 @@ class FileExplorerBodyRender extends PureComponent {
             mtpDevice={mtpDevice}
             {...parentProps}
           />
-          {rubberBandRect && (
-            <div
-              className={styles.rubberBand}
-              style={this._rubberBandOverlayStyle(rubberBandRect)}
-            />
-          )}
+          <div className={styles.rubberBand} ref={this._rubberBandRef} />
         </div>
         <FileExplorerTableFooterRender
           deviceType={deviceType}
